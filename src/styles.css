@@ -452,3 +452,122 @@ button, select {
   .section { padding: 14px; border-radius: 12px; }
   .page-title { font-size: 19px; }
 }
+
+/* ---- Walk (POV) ---- */
+.walk-hud-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.walk-roomline {
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+.walk-viewport {
+  position: relative;
+  width: 100%;
+  height: 70vh;
+  min-height: 340px;
+  max-height: 720px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: #DCE6EA;
+  touch-action: none;
+}
+.walk-viewport.is-full {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  width: 100vw;
+  height: 100vh;
+  max-height: none;
+  border: none;
+  border-radius: 0;
+}
+.walk-canvas-host {
+  position: absolute;
+  inset: 0;
+  cursor: grab;
+}
+.walk-canvas-host canvas {
+  display: block;
+  touch-action: none;
+}
+.walk-minimap {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 150px;
+  height: 150px;
+  border-radius: 10px;
+  border: 1px solid rgba(0,0,0,0.25);
+  box-shadow: var(--shadow);
+  touch-action: none;
+  cursor: pointer;
+}
+.walk-joystick-host {
+  position: absolute;
+  left: 18px;
+  bottom: 18px;
+  display: none;
+}
+.walk-joystick {
+  width: 104px;
+  height: 104px;
+  border-radius: 50%;
+  background: rgba(20, 18, 15, 0.22);
+  border: 1px solid rgba(255,255,255,0.35);
+  position: relative;
+  touch-action: none;
+}
+.walk-joystick-stick {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 44px;
+  height: 44px;
+  margin: -22px 0 0 -22px;
+  border-radius: 50%;
+  background: rgba(255,255,255,0.75);
+  border: 1px solid rgba(0,0,0,0.2);
+}
+.walk-exit-full {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 10;
+  border: none;
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  background: rgba(20,18,15,0.65);
+  color: #fff;
+  cursor: pointer;
+}
+.walk-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  align-items: center;
+}
+.walk-pills-label {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin-right: 2px;
+}
+
+@media (pointer: coarse) {
+  .walk-joystick-host { display: block; }
+}
+
+@media (max-width: 480px) {
+  .walk-viewport { height: 60vh; min-height: 300px; }
+  .walk-minimap { width: 100px; height: 100px; top: 6px; right: 6px; }
+  .walk-hud-row { gap: 6px; }
+  .walk-hud-row .segmented-item { padding: 6px 9px; font-size: 12px; }
+  .walk-pills .btn { padding: 5px 9px; font-size: 12px; }
+}

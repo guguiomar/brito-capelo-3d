@@ -1,13 +1,15 @@
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef, useMemo, Suspense, lazy } from "react";
 import { Page, Section, Text, Segmented, Select, Toggle, Button, Table, Grid, Metrics, ColumnSeries, Callout, Properties, useTheme } from "./ui";
 
-type Rect = [number, number, number, number];
-type RType = "sala" | "quarto" | "cozinha" | "is" | "circ" | "ext";
-type Side = "N" | "S" | "W" | "E";
-type F = { x: number; z: number; w: number; d: number; h: number; y0: number; c: string; a?: number; decal?: boolean };
-type Room = { id: string; name: string; type: RType; area: number; dims?: string; rects: Rect[]; furn: F[]; open?: string[] };
+const Walk = lazy(() => import("./walk/Walk"));
+
+export type Rect = [number, number, number, number];
+export type RType = "sala" | "quarto" | "cozinha" | "is" | "circ" | "ext";
+export type Side = "N" | "S" | "W" | "E";
+export type F = { x: number; z: number; w: number; d: number; h: number; y0: number; c: string; a?: number; decal?: boolean };
+export type Room = { id: string; name: string; type: RType; area: number; dims?: string; rects: Rect[]; furn: F[]; open?: string[] };
 type WallMode = "full" | "low" | "off";
-type Tab = "atual" | "novo" | "overlay" | "areas";
+export type Tab = "atual" | "novo" | "overlay" | "areas" | "pov";
 type CamKind = "persp" | "iso" | "top" | "center";
 
 const C = {
@@ -99,7 +101,7 @@ function lounger(x: number, z: number, side: Side): F[] {
 }
 
 // ---------------- ATUAL: Av. Menéres, Piso 3 (T2) — posições esquemáticas, áreas e cotas da planta
-const ATUAL: Room[] = [
+export const ATUAL: Room[] = [
   { id: "a-coz", name: "Cozinha", type: "cozinha", area: 9.0, rects: [[0, 0, 3.0, 3.0]], furn: [
     bx(0.1, 0.1, 2.2, 0.6, 0.9, C.counter), bx(2.3, 0.1, 0.62, 0.65, 1.9, C.steel), bx(0.1, 0.7, 0.6, 1.9, 0.9, C.counter),
     bx(0.9, 0.2, 0.6, 0.4, 0.01, C.water, 0.9), bx(0.17, 1.4, 0.46, 0.6, 0.01, C.black, 0.9), bx(0.1, 0.1, 2.2, 0.35, 0.7, C.white, 1.5),
@@ -128,7 +130,7 @@ const ATUAL: Room[] = [
 ];
 
 // ---------------- NOVO: Brito Capelo 1023, 3L-T4, Piso 3 — posições da planta comercial (≈43 px/m)
-const NOVO: Room[] = [
+export const NOVO: Room[] = [
   { id: "n-iss", name: "IS suite", type: "is", area: 3.7, rects: [[0, 0, 1.5, 2.5]], furn: [
     ...shower(0.1, 0.1, "E"), ...vanity(0.1, 1.12, 0.45, 0.75), ...toilet(0.1, 1.98, "W")] },
   { id: "n-sp", name: "Suite principal", type: "quarto", area: 18.6, rects: [[1.5, 0, 3.45, 2.5], [0, 2.5, 3.45, 6.5]], furn: [
@@ -164,7 +166,7 @@ const NOVO: Room[] = [
     ...planter(17.45, 7.0, 0.38, 1.6), ...planter(17.45, 9.5, 0.38, 1.6), ...planter(13.3, 6.65, 0.6, 0.6)] }
 ];
 
-const TYPE_COL: Record<RType, [string, string]> = {
+export const TYPE_COL: Record<RType, [string, string]> = {
   sala: ["#E9D5B3", "#6A5B44"], quarto: ["#CDD8C2", "#4C5948"], cozinha: ["#EDC6A8", "#6E5040"],
   is: ["#C2D6DE", "#425961"], circ: ["#DDD8CF", "#56524C"], ext: ["#BCCB9F", "#4E5A3C"]
 };
@@ -185,16 +187,16 @@ function mix(a: string, b: string, t: number): string {
   const A = rgb(a), B = rgb(b); const h = (n: number) => Math.round(n).toString(16).padStart(2, "0");
   return "#" + h(A[0] + (B[0] - A[0]) * t) + h(A[1] + (B[1] - A[1]) * t) + h(A[2] + (B[2] - A[2]) * t);
 }
-const f1 = (n: number) => n.toFixed(1).replace(".", ",");
-const f2 = (n: number) => n.toFixed(2).replace(".", ",");
+export const f1 = (n: number) => n.toFixed(1).replace(".", ",");
+export const f2 = (n: number) => n.toFixed(2).replace(".", ",");
 const sgn = (n: number) => (n > 0 ? "+" : n < 0 ? "−" : "") + f1(Math.abs(n));
 const pct = (a: number, b: number) => a > 0 ? (b >= a ? "+" : "−") + Math.round(Math.abs(b - a) / a * 100) + "%" : "—";
-function bbox(rs: Rect[]): Rect {
+export function bbox(rs: Rect[]): Rect {
   let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity;
   for (const r of rs) { a = Math.min(a, r[0]); b = Math.min(b, r[1]); c = Math.max(c, r[2]); d = Math.max(d, r[3]); }
   return [a, b, c, d];
 }
-function biggest(rs: Rect[]): Rect {
+export function biggest(rs: Rect[]): Rect {
   let best = rs[0] as Rect;
   for (const r of rs) if ((r[2] - r[0]) * (r[3] - r[1]) > (best[2] - best[0]) * (best[3] - best[1])) best = r;
   return best;
@@ -206,7 +208,7 @@ function dimsOf(room: Room): string {
 }
 
 // ---------------- geometry
-type Seg = { x0: number; z0: number; x1: number; z1: number; side: Side };
+export type Seg = { x0: number; z0: number; x1: number; z1: number; side: Side };
 const eq = (p: number, q: number) => Math.abs(p - q) < 1e-3;
 function sub(iv: [number, number][], a: number, b: number): [number, number][] {
   const out: [number, number][] = [];
@@ -217,7 +219,7 @@ function sub(iv: [number, number][], a: number, b: number): [number, number][] {
   }
   return out;
 }
-function edgeSegs(room: Room, all: Room[], withOpen: boolean): Seg[] {
+export function edgeSegs(room: Room, all: Room[], withOpen: boolean): Seg[] {
   const out: Seg[] = []; const extra: Rect[] = [];
   if (withOpen) for (const o of all) {
     if (o.id === room.id) continue;
@@ -686,7 +688,7 @@ const PRESETS: { label: string; a: string; n: string }[] = [
 export default function App() {
   const theme = useTheme();
   const dark = theme.kind === "dark";
-  const [tab, setTab] = useState<Tab>("overlay");
+  const [tab, setTab] = useState<Tab>(() => (new URLSearchParams(window.location.search).get("mode") === "pov" ? "pov" : "overlay"));
   const [walls, setWalls] = useState<WallMode>("low");
   const [labels, setLabels] = useState(true);
   const [furn, setFurn] = useState<"com" | "sem">("com");
@@ -701,7 +703,12 @@ export default function App() {
   const [ovista, setOvista] = useState<"3d" | "2d">("3d");
   const hasF = furn === "com";
   const cam = (k: CamKind) => { if (k !== "center") setView(k); setCmd({ k, n: cmd.n + 1 }); };
-  const changeTab = (t: Tab) => { setTab(t); setSel(null); };
+  const changeTab = (t: Tab) => {
+    setTab(t); setSel(null);
+    const sp = new URLSearchParams(window.location.search);
+    if (t === "pov") sp.set("mode", "pov"); else sp.delete("mode");
+    history.replaceState(null, "", sp.toString() ? "?" + sp.toString() : location.pathname);
+  };
 
   const aptScene = useMemo(() => {
     if (tab !== "atual" && tab !== "novo") return null;
@@ -860,12 +867,13 @@ export default function App() {
   return (
     <Page title="Atual vs Novo: os dois apartamentos em 3D" summary="Av. Menéres (T2, ≈87,5 m²) contra Brito Capelo 1023 3L-T4 (211 m²): modelos 3D com e sem mobília, divisões sobrepostas e áreas lado a lado." width="wide">
       <Section>
-        <Segmented<Tab> options={[{ value: "atual", label: "Atual · T2" }, { value: "novo", label: "Novo · 3L-T4" }, { value: "overlay", label: "Sobrepor divisões" }, { value: "areas", label: "Comparação de áreas" }]} value={tab} onChange={changeTab} />
+        <Segmented<Tab> options={[{ value: "atual", label: "Atual · T2" }, { value: "novo", label: "Novo · 3L-T4" }, { value: "overlay", label: "Sobrepor divisões" }, { value: "areas", label: "Comparação de áreas" }, { value: "pov", label: "🚶 Visitar (POV)" }]} value={tab} onChange={changeTab} />
       </Section>
       {tab === "atual" ? renderApt("atual") : null}
       {tab === "novo" ? renderApt("novo") : null}
       {tab === "overlay" ? renderOverlay() : null}
       {tab === "areas" ? renderAreas() : null}
+      {tab === "pov" ? <Suspense fallback={<Section><Text>A carregar o modelo 3D…</Text></Section>}><Walk /></Suspense> : null}
     </Page>
   );
 }
