@@ -6,14 +6,20 @@ import { Segmented, Button, Section, Text } from "../ui";
 import { buildApartment, roomAtPoint, resolveMove, teleportPoint, wallColliders, PLAYER_R, WALL_H } from "./geom";
 import type { ApartmentGeom } from "./geom";
 import { buildApartmentScene } from "./scene";
-import type { SceneBundle } from "./scene";
+import type { CustomArt, SceneBundle } from "./scene";
 import { createCharacter } from "./character";
 import type { Character } from "./character";
 import { createControls, createJoystick } from "./controls";
 import { drawMinimap, canvasToWorld } from "./minimap";
+import type { Apt, DesignState } from "../redesign/types";
+import { defaultDesign } from "../redesign/types";
+import { copyCurrentUrl, decodeDesign, encodeDesign } from "../redesign/state";
+import { sampleCanvasColors } from "../redesign/art";
+import RedesignPanel from "../redesign/Panel";
 
-type Apt = "atual" | "novo";
 type Person = "pov" | "third";
+const isLowEnd = typeof window !== "undefined" && typeof matchMedia === "function" &&
+  (matchMedia("(pointer: coarse)").matches || (navigator.hardwareConcurrency ?? 8) <= 4);
 const WALK_SPEED = 1.8, RUN_SPEED = 3.6, EYE_H = 1.65;
 // third-person framing: camera backs up to THIRD_BACK behind the character (horizontally) and sits
 // THIRD_UP above the look-at point. When a wall cuts the back-off short (e.g. a shallow hall) the
@@ -23,13 +29,14 @@ const WALK_SPEED = 1.8, RUN_SPEED = 3.6, EYE_H = 1.65;
 const THIRD_BACK = 2.4, THIRD_UP = 0.9, THIRD_UP_BOOST = 1.1, THIRD_LOOKAT_H = 1.4, THIRD_HEAD_H = 1.6;
 const CAM_MIN_DIST = 0.6, CAM_WALL_MARGIN = 0.2, CAM_FADE_DIST = 1.3, CAM_FADE_OPACITY = 0.25;
 
-function readUrl(): { apt: Apt } {
+function readUrl(): { apt: Apt; design: DesignState } {
   const sp = new URLSearchParams(window.location.search);
-  return { apt: sp.get("apt") === "novo" ? "novo" : "atual" };
+  const apt: Apt = sp.get("apt") === "novo" ? "novo" : "atual";
+  return { apt, design: decodeDesign(sp.get("d"), apt) };
 }
-function writeUrl(apt: Apt) {
+function writeUrl(apt: Apt, design: DesignState) {
   const sp = new URLSearchParams(window.location.search);
-  sp.set("mode", "pov"); sp.set("apt", apt);
+  sp.set("mode", "pov"); sp.set("apt", apt); sp.set("d", encodeDesign(design));
   history.replaceState(null, "", "?" + sp.toString());
 }
 
@@ -43,6 +50,14 @@ export default function Walk() {
   const [locked, setLocked] = useState(false);
   const [full, setFull] = useState(false);
   const [room, setRoom] = useState<{ name: string; area: number } | null>(null);
+  const [designAtual, setDesignAtual] = useState<DesignState>(() => (init.apt === "atual" ? init.design : defaultDesign("atual")));
+  const [designNovo, setDesignNovo] = useState<DesignState>(() => (init.apt === "novo" ? init.design : defaultDesign("novo")));
+  const [customArtAtual, setCustomArtAtual] = useState<CustomArt | null>(null);
+  const [customArtNovo, setCustomArtNovo] = useState<CustomArt | null>(null);
+  const design = apt === "atual" ? designAtual : designNovo;
+  const setDesign = apt === "atual" ? setDesignAtual : setDesignNovo;
+  const customArt = apt === "atual" ? customArtAtual : customArtNovo;
+  const setCustomArt = apt === "atual" ? setCustomArtAtual : setCustomArtNovo;
 
   const wrapRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -72,6 +87,8 @@ export default function Walk() {
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.05;
+    renderer.shadowMap.enabled = false;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     viewport.appendChild(renderer.domElement);
     renderer.domElement.style.touchAction = "none";
     rendererRef.current = renderer;
@@ -197,25 +214,35 @@ export default function Walk() {
     };
   }, []);
 
-  // rebuild the apartment when the chosen flat changes
+  // rebuild geometry when the chosen flat changes; rebuild visuals whenever the flat or the
+  // redesign (walls/floor/furniture/art/lighting) changes, without resetting the player's position
+  const prevAptRef = useRef<Apt | null>(null);
   useEffect(() => {
-    writeUrl(apt);
-    const rooms: Room[] = apt === "atual" ? ATUAL : NOVO;
-    const geom = buildApartment(rooms);
-    geomRef.current = geom;
-    collidersRef.current = wallColliders(geom);
+    writeUrl(apt, design);
+    const aptChanged = prevAptRef.current !== apt;
+    prevAptRef.current = apt;
+    let geom = geomRef.current;
+    if (aptChanged || !geom) {
+      const rooms: Room[] = apt === "atual" ? ATUAL : NOVO;
+      geom = buildApartment(rooms);
+      geomRef.current = geom;
+      collidersRef.current = wallColliders(geom);
+    }
     if (bundleRef.current) bundleRef.current.dispose();
     fadedWallsRef.current.clear();
-    const bundle = buildApartmentScene(geom);
+    const bundle = buildApartmentScene(geom, design, customArt, isLowEnd);
     bundle.furnitureGroup.visible = furnRef.current === "com";
     if (characterRef.current) bundle.scene.add(characterRef.current.group);
     bundleRef.current = bundle;
-    const sim = simRef.current;
-    sim.x = geom.spawn.x; sim.z = geom.spawn.z; sim.yaw = geom.spawn.yaw; sim.pitch = -0.05; sim.camDist = THIRD_BACK; sim.bob = 0;
-    const r = roomAtPoint(geom.rooms, sim.x, sim.z);
-    sim.roomId = r ? r.id : null;
-    setRoom(r ? { name: r.name, area: r.area } : null);
-  }, [apt]);
+    if (rendererRef.current) rendererRef.current.shadowMap.enabled = bundle.shadowsEnabled;
+    if (aptChanged) {
+      const sim = simRef.current;
+      sim.x = geom.spawn.x; sim.z = geom.spawn.z; sim.yaw = geom.spawn.yaw; sim.pitch = -0.05; sim.camDist = THIRD_BACK; sim.bob = 0;
+      const r = roomAtPoint(geom.rooms, sim.x, sim.z);
+      sim.roomId = r ? r.id : null;
+      setRoom(r ? { name: r.name, area: r.area } : null);
+    }
+  }, [apt, design, customArt]);
 
   const rooms = apt === "atual" ? ATUAL : NOVO;
   const teleport = (id: string) => {
@@ -251,6 +278,15 @@ export default function Walk() {
         <canvas ref={mapRef} className="walk-minimap" width={150} height={150} onPointerDown={onMapPick} />
         {full ? <button type="button" className="walk-exit-full" onClick={() => setFull(false)}>Fechar ecrã inteiro</button> : null}
       </div>
+      <RedesignPanel
+        design={design}
+        onChange={setDesign}
+        rooms={rooms.map((r: Room) => ({ id: r.id, name: r.name }))}
+        onCopyLink={copyCurrentUrl}
+        onReset={() => { setDesign(defaultDesign(apt)); setCustomArt(null); }}
+        onCustomArt={(cv) => setCustomArt(cv ? { canvas: cv, ...sampleCanvasColors(cv) } : null)}
+        hasCustomArt={!!customArt}
+      />
       <div className="walk-pills">
         <span className="walk-pills-label">Ir para:</span>
         {rooms.map((r) => <Button key={r.id} label={r.name} variant={room?.name === r.name ? "primary" : "quiet"} onClick={() => teleport(r.id)} />)}

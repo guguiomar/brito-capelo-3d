@@ -10,7 +10,7 @@ export const PLAYER_R = 0.25;
 const HALF_T = WALL_T / 2;
 
 export type AABB = { x0: number; z0: number; x1: number; z1: number };
-export type WallBox = AABB & { y0: number; y1: number; collide: boolean };
+export type WallBox = AABB & { y0: number; y1: number; collide: boolean; roomId?: string };
 export type Doorway = { side: Side; coord: number; lo: number; hi: number };
 export type FurnitureBox = AABB;
 
@@ -72,7 +72,7 @@ export function buildWallsAndDoors(rooms: Room[]): { boxes: WallBox[]; doorways:
     }
     for (const m of matches) range = sub1(range, m.lo, m.hi);
     const extH = room.type === "ext" ? PARAPET_H : WALL_H;
-    for (const r of range) if (r[1] - r[0] > 0.03) boxes.push(wallBox(s.side, coord, r[0], r[1], 0, extH, true));
+    for (const r of range) if (r[1] - r[0] > 0.03) boxes.push({ ...wallBox(s.side, coord, r[0], r[1], 0, extH, true), roomId: s.roomId });
     // shared partitions are only emitted once, from the canonical N/W side of the pair
     if (s.side !== "N" && s.side !== "W") continue;
     for (const m of matches) {
@@ -80,12 +80,12 @@ export function buildWallsAndDoors(rooms: Room[]): { boxes: WallBox[]; doorways:
       const len = m.hi - m.lo;
       if (len >= DOOR_W + 0.3) {
         const c = (m.lo + m.hi) / 2, dl = c - DOOR_W / 2, dh = c + DOOR_W / 2;
-        if (dl - m.lo > 0.02) boxes.push(wallBox(s.side, coord, m.lo, dl, 0, WALL_H, true));
-        if (m.hi - dh > 0.02) boxes.push(wallBox(s.side, coord, dh, m.hi, 0, WALL_H, true));
-        boxes.push(wallBox(s.side, coord, dl, dh, DOOR_H, WALL_H, false));
+        if (dl - m.lo > 0.02) boxes.push({ ...wallBox(s.side, coord, m.lo, dl, 0, WALL_H, true), roomId: s.roomId });
+        if (m.hi - dh > 0.02) boxes.push({ ...wallBox(s.side, coord, dh, m.hi, 0, WALL_H, true), roomId: s.roomId });
+        boxes.push({ ...wallBox(s.side, coord, dl, dh, DOOR_H, WALL_H, false), roomId: s.roomId });
         doorways.push({ side: s.side, coord, lo: dl, hi: dh });
       } else {
-        boxes.push(wallBox(s.side, coord, m.lo, m.hi, 0, WALL_H, true));
+        boxes.push({ ...wallBox(s.side, coord, m.lo, m.hi, 0, WALL_H, true), roomId: s.roomId });
       }
     }
   }

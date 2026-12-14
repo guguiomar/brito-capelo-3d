@@ -1,27 +1,40 @@
 import { useState, useEffect, useRef, useMemo, Suspense, lazy } from "react";
 import { Page, Section, Text, Segmented, Select, Toggle, Button, Table, Grid, Metrics, ColumnSeries, Callout, Properties, useTheme } from "./ui";
+import type { Apt, BedVariant, DesignState, SofaVariant, TableVariant } from "./redesign/types";
+import { defaultDesign, isRedesignActive } from "./redesign/types";
+import { copyCurrentUrl, decodeDesign, encodeDesign } from "./redesign/state";
+import { STYLE_PRESETS, FLOOR_COLORS } from "./redesign/presets";
+import { ART_SETS, sampleCanvasColors } from "./redesign/art";
+import { pickFramePlacements, seedFor } from "./redesign/placement";
+import type { WallCandidate } from "./redesign/placement";
+import RedesignPanel from "./redesign/Panel";
 
 const Walk = lazy(() => import("./walk/Walk"));
 
 export type Rect = [number, number, number, number];
 export type RType = "sala" | "quarto" | "cozinha" | "is" | "circ" | "ext";
 export type Side = "N" | "S" | "W" | "E";
-export type F = { x: number; z: number; w: number; d: number; h: number; y0: number; c: string; a?: number; decal?: boolean };
-export type Room = { id: string; name: string; type: RType; area: number; dims?: string; rects: Rect[]; furn: F[]; open?: string[] };
+export type FurnKind = "sofa" | "table" | "bed" | "chair";
+export type F = { x: number; z: number; w: number; d: number; h: number; y0: number; c: string; a?: number; decal?: boolean; kind?: FurnKind };
+export type SwapSlot =
+  | { kind: "sofa"; x: number; z: number; side: Side }
+  | { kind: "table"; x: number; z: number; vert: boolean; len: number; wid: number; n: number }
+  | { kind: "bed"; x: number; z: number; w: number; side: Side };
+export type Room = { id: string; name: string; type: RType; area: number; dims?: string; rects: Rect[]; furn: F[]; open?: string[]; swap?: SwapSlot[] };
 type WallMode = "full" | "low" | "off";
 export type Tab = "atual" | "novo" | "overlay" | "areas" | "pov";
 type CamKind = "persp" | "iso" | "top" | "center";
 
-const C = {
+export const C = {
   wood: "#B4865A", woodL: "#D7B78F", linen: "#F1ECE3", duvet: "#C8B79C", fabric: "#8F99A3", fabricD: "#6E7882",
   white: "#F5F3EF", dark: "#3D3E41", steel: "#BDC3C8", counter: "#E3DDD3", water: "#9CCADB", glass: "#BFE2EC",
   plant: "#6E9460", pot: "#A8846A", rug: "#CDBA9C", rug2: "#BCC5CB", black: "#26272A", robe: "#E7DFD3", out: "#9A7B5E"
 };
 
-function bx(x: number, z: number, w: number, d: number, h: number, c: string, y0 = 0, a?: number): F { return { x, z, w, d, h, y0, c, a }; }
-function decal(x: number, z: number, w: number, d: number, c: string): F { return { x, z, w, d, h: 0.01, y0: 0, c, decal: true }; }
+export function bx(x: number, z: number, w: number, d: number, h: number, c: string, y0 = 0, a?: number): F { return { x, z, w, d, h, y0, c, a }; }
+export function decal(x: number, z: number, w: number, d: number, c: string): F { return { x, z, w, d, h: 0.01, y0: 0, c, decal: true }; }
 type Part = [number, number, number, number, number, number, string];
-function orient(x: number, z: number, W: number, L: number, side: Side, parts: Part[]): F[] {
+export function orient(x: number, z: number, W: number, L: number, side: Side, parts: Part[]): F[] {
   const vert = side === "N" || side === "S";
   const fw = vert ? W : L, fd = vert ? L : W;
   return parts.map((p: Part): F => {
@@ -37,25 +50,25 @@ function bed(x: number, z: number, W: number, side: Side): F[] {
   const parts: Part[] = [[0, 0, W, L, 0.3, 0, C.wood], [0.03, 0.05, W - 0.06, L - 0.08, 0.22, 0.3, C.linen], [0, 0, W, 0.07, 1.0, 0, C.wood], [0.03, 0.78, W - 0.06, L - 0.84, 0.05, 0.52, C.duvet]];
   const n = W >= 1.3 ? 2 : 1; const pw = (W - 0.2 - (n - 1) * 0.08) / n;
   for (let i = 0; i < n; i++) parts.push([0.1 + i * (pw + 0.08), 0.12, pw, 0.36, 0.12, 0.52, C.white]);
-  return orient(x, z, W, L, side, parts);
+  return orient(x, z, W, L, side, parts).map((f) => ({ ...f, kind: "bed" as FurnKind }));
 }
-function nightstand(x: number, z: number): F { return bx(x, z, 0.44, 0.4, 0.5, C.woodL); }
-function robe(x: number, z: number, w: number, d: number): F { return bx(x, z, w, d, 2.2, C.robe); }
+export function nightstand(x: number, z: number): F { return bx(x, z, 0.44, 0.4, 0.5, C.woodL); }
+export function robe(x: number, z: number, w: number, d: number): F { return bx(x, z, w, d, 2.2, C.robe); }
 function sofaL(x: number, z: number, side: Side): F[] {
-  return orient(x, z, 2.6, 1.7, side, [[0, 0, 2.6, 0.95, 0.42, 0, C.fabric], [0, 0, 2.6, 0.22, 0.42, 0.42, C.fabricD], [2.42, 0, 0.18, 0.95, 0.2, 0.42, C.fabricD], [0, 0.95, 0.9, 0.75, 0.42, 0, C.fabric]]);
+  return orient(x, z, 2.6, 1.7, side, [[0, 0, 2.6, 0.95, 0.42, 0, C.fabric], [0, 0, 2.6, 0.22, 0.42, 0.42, C.fabricD], [2.42, 0, 0.18, 0.95, 0.2, 0.42, C.fabricD], [0, 0.95, 0.9, 0.75, 0.42, 0, C.fabric]]).map((f) => ({ ...f, kind: "sofa" as FurnKind }));
 }
-function desk(x: number, z: number, side: Side): F[] {
+export function desk(x: number, z: number, side: Side): F[] {
   return orient(x, z, 1.2, 1.25, side, [[0, 0, 1.2, 0.6, 0.04, 0.72, C.woodL], [0.02, 0.02, 0.05, 0.56, 0.72, 0, C.dark], [1.13, 0.02, 0.05, 0.56, 0.72, 0, C.dark], [0.36, 0.72, 0.48, 0.46, 0.46, 0, C.fabricD], [0.36, 1.12, 0.48, 0.06, 0.45, 0.46, C.fabricD]]);
 }
-function chairB(x: number, z: number, back: Side, c: string = C.fabricD): F[] {
+export function chairB(x: number, z: number, back: Side, c: string = C.fabricD): F[] {
   const s = 0.44, t = 0.06; const out: F[] = [bx(x, z, s, s, 0.45, c)];
   if (back === "N") out.push(bx(x, z, s, t, 0.45, c, 0.45));
   if (back === "S") out.push(bx(x, z + s - t, s, t, 0.45, c, 0.45));
   if (back === "W") out.push(bx(x, z, t, s, 0.45, c, 0.45));
   if (back === "E") out.push(bx(x + s - t, z, t, s, 0.45, c, 0.45));
-  return out;
+  return out.map((f) => ({ ...f, kind: "chair" as FurnKind }));
 }
-function armchair(x: number, z: number, back: Side): F[] {
+export function armchair(x: number, z: number, back: Side): F[] {
   const s = 0.75, t = 0.16; const out: F[] = [bx(x, z, s, s, 0.42, C.fabric)];
   if (back === "N") out.push(bx(x, z, s, t, 0.38, C.fabricD, 0.42));
   if (back === "S") out.push(bx(x, z + s - t, s, t, 0.38, C.fabricD, 0.42));
@@ -65,9 +78,9 @@ function armchair(x: number, z: number, back: Side): F[] {
 }
 function dining(x: number, z: number, vert: boolean, len = 2.0, wid = 1.0, n = 3, top: string = C.woodL, chair: string = C.fabricD): F[] {
   const tw = vert ? wid : len, td = vert ? len : wid;
-  const out: F[] = [bx(x, z, tw, td, 0.05, top, 0.7)];
+  const out: F[] = [{ ...bx(x, z, tw, td, 0.05, top, 0.7), kind: "table" as FurnKind }];
   const legs: [number, number][] = [[0.04, 0.04], [tw - 0.1, 0.04], [0.04, td - 0.1], [tw - 0.1, td - 0.1]];
-  for (const lg of legs) out.push(bx(x + lg[0], z + lg[1], 0.06, 0.06, 0.7, C.dark));
+  for (const lg of legs) out.push({ ...bx(x + lg[0], z + lg[1], 0.06, 0.06, 0.7, C.dark), kind: "table" as FurnKind });
   for (let i = 0; i < n; i++) {
     const p = (i + 0.5) * (len / n) - 0.22;
     if (vert) { out.push(...chairB(x - 0.5, z + p, "W", chair)); out.push(...chairB(x + tw + 0.06, z + p, "E", chair)); }
@@ -75,11 +88,11 @@ function dining(x: number, z: number, vert: boolean, len = 2.0, wid = 1.0, n = 3
   }
   return out;
 }
-function bathtub(x: number, z: number, vert: boolean, wd = 0.75): F[] {
+export function bathtub(x: number, z: number, vert: boolean, wd = 0.75): F[] {
   const w = vert ? wd : 1.7, d = vert ? 1.7 : wd;
   return [bx(x, z, w, d, 0.55, C.white), bx(x + 0.08, z + 0.08, w - 0.16, d - 0.16, 0.01, C.water, 0.55)];
 }
-function shower(x: number, z: number, glass: Side): F[] {
+export function shower(x: number, z: number, glass: Side): F[] {
   const out: F[] = [bx(x, z, 0.9, 0.9, 0.05, C.white), bx(x + 0.4, z + 0.4, 0.1, 0.1, 0.005, C.dark, 0.05)];
   if (glass === "N") out.push(bx(x, z - 0.02, 0.9, 0.02, 1.95, C.glass, 0.05, 0.35));
   if (glass === "S") out.push(bx(x, z + 0.9, 0.9, 0.02, 1.95, C.glass, 0.05, 0.35));
@@ -87,16 +100,16 @@ function shower(x: number, z: number, glass: Side): F[] {
   if (glass === "E") out.push(bx(x + 0.9, z, 0.02, 0.9, 1.95, C.glass, 0.05, 0.35));
   return out;
 }
-function vanity(x: number, z: number, w: number, d: number): F[] {
+export function vanity(x: number, z: number, w: number, d: number): F[] {
   return [bx(x, z, w, d, 0.8, C.wood), bx(x + 0.08, z + 0.08, w - 0.16, d - 0.16, 0.06, C.white, 0.8)];
 }
-function toilet(x: number, z: number, side: Side): F[] {
+export function toilet(x: number, z: number, side: Side): F[] {
   return orient(x, z, 0.38, 0.66, side, [[0, 0, 0.38, 0.18, 0.8, 0, C.white], [0.03, 0.18, 0.32, 0.48, 0.4, 0, C.white]]);
 }
-function planter(x: number, z: number, w: number, d: number): F[] {
+export function planter(x: number, z: number, w: number, d: number): F[] {
   return [bx(x, z, w, d, 0.45, C.pot), bx(x + 0.04, z + 0.04, w - 0.08, d - 0.08, 0.3, C.plant, 0.45)];
 }
-function lounger(x: number, z: number, side: Side): F[] {
+export function lounger(x: number, z: number, side: Side): F[] {
   return orient(x, z, 0.65, 1.85, side, [[0, 0, 0.65, 1.85, 0.3, 0, C.out], [0.04, 0.04, 0.57, 0.55, 0.32, 0.3, C.linen], [0.04, 0.6, 0.57, 1.2, 0.05, 0.3, C.linen]]);
 }
 
@@ -115,18 +128,21 @@ export const ATUAL: Room[] = [
   { id: "a-sala", name: "Sala", type: "sala", area: 30.0, dims: "6,025 × 4,985 m", rects: [[4.6, 1.196, 10.625, 6.181]], furn: [
     decal(8.0, 2.55, 2.1, 2.5, C.rug), ...sofaL(7.7, 2.4, "W"), bx(8.85, 2.7, 0.6, 1.0, 0.4, C.woodL),
     bx(10.12, 2.7, 0.4, 2.0, 0.45, C.wood), bx(10.36, 3.0, 0.05, 1.4, 0.8, C.black, 0.55),
-    ...dining(5.35, 2.3, true), bx(5.0, 5.65, 1.8, 0.45, 0.75, C.wood), ...planter(10.0, 5.55, 0.45, 0.45)] },
+    ...dining(5.35, 2.3, true), bx(5.0, 5.65, 1.8, 0.45, 0.75, C.wood), ...planter(10.0, 5.55, 0.45, 0.45)],
+    swap: [{ kind: "sofa", x: 7.7, z: 2.4, side: "W" }, { kind: "table", x: 5.35, z: 2.3, vert: true, len: 2.0, wid: 1.0, n: 3 }] },
   { id: "a-hall", name: "Hall", type: "circ", area: 6.2, dims: "5,375 × 1,15 m", rects: [[0, 3.0, 1.15, 8.375]], open: ["a-dist"], furn: [
     bx(0.1, 3.5, 0.35, 1.2, 0.9, C.woodL), bx(0.1, 6.2, 0.4, 1.0, 0.45, C.wood)] },
   { id: "a-dist", name: "Distribuidor", type: "circ", area: 4.4, rects: [[1.15, 3.0, 4.6, 4.275]], open: ["a-hall"], furn: [robe(1.4, 3.1, 1.4, 0.4)] },
   { id: "a-q1", name: "Quarto 1", type: "quarto", area: 9.3, dims: "3,433 × 2,700 m", rects: [[1.15, 4.275, 4.583, 6.975]], furn: [
-    ...bed(1.25, 4.92, 1.4, "W"), nightstand(1.25, 4.47), nightstand(1.25, 6.36), robe(3.92, 4.45, 0.58, 1.9)] },
+    ...bed(1.25, 4.92, 1.4, "W"), nightstand(1.25, 4.47), nightstand(1.25, 6.36), robe(3.92, 4.45, 0.58, 1.9)],
+    swap: [{ kind: "bed", x: 1.25, z: 4.92, w: 1.4, side: "W" }] },
   { id: "a-isb", name: "IS c/ banheira", type: "is", area: 3.3, dims: "1,975 × 1,65 m", rects: [[4.6, 6.181, 6.25, 8.156]], furn: [
     ...bathtub(5.4, 6.3, true), ...vanity(4.7, 6.3, 0.45, 0.7), ...toilet(4.7, 7.3, "W")] },
   { id: "a-isd", name: "IS c/ duche", type: "is", area: 3.7, dims: "2,253 × 1,65 m", rects: [[6.25, 6.181, 7.9, 8.434]], furn: [
     ...shower(6.9, 7.44, "N"), ...vanity(6.95, 6.29, 0.8, 0.45), ...toilet(6.35, 6.95, "W")] },
   { id: "a-q2", name: "Quarto 2", type: "quarto", area: 9.2, dims: "3,433 × 2,677 m", rects: [[7.9, 6.181, 10.577, 9.614]], furn: [
-    robe(8.0, 6.28, 2.45, 0.58), ...bed(8.64, 7.52, 1.4, "S"), nightstand(8.15, 9.08), bx(10.08, 9.08, 0.4, 0.4, 0.5, C.woodL)] }
+    robe(8.0, 6.28, 2.45, 0.58), ...bed(8.64, 7.52, 1.4, "S"), nightstand(8.15, 9.08), bx(10.08, 9.08, 0.4, 0.4, 0.5, C.woodL)],
+    swap: [{ kind: "bed", x: 8.64, z: 7.52, w: 1.4, side: "S" }] }
 ];
 
 // ---------------- NOVO: Brito Capelo 1023, 3L-T4, Piso 3 — posições da planta comercial (≈43 px/m)
@@ -134,18 +150,22 @@ export const NOVO: Room[] = [
   { id: "n-iss", name: "IS suite", type: "is", area: 3.7, rects: [[0, 0, 1.5, 2.5]], furn: [
     ...shower(0.1, 0.1, "E"), ...vanity(0.1, 1.12, 0.45, 0.75), ...toilet(0.1, 1.98, "W")] },
   { id: "n-sp", name: "Suite principal", type: "quarto", area: 18.6, rects: [[1.5, 0, 3.45, 2.5], [0, 2.5, 3.45, 6.5]], furn: [
-    robe(1.62, 0.1, 1.75, 0.6), ...bed(0.1, 3.55, 1.6, "W"), nightstand(0.1, 3.08), nightstand(0.1, 5.2), ...desk(2.12, 5.17, "E"), ...armchair(2.55, 2.7, "E")] },
+    robe(1.62, 0.1, 1.75, 0.6), ...bed(0.1, 3.55, 1.6, "W"), nightstand(0.1, 3.08), nightstand(0.1, 5.2), ...desk(2.12, 5.17, "E"), ...armchair(2.55, 2.7, "E")],
+    swap: [{ kind: "bed", x: 0.1, z: 3.55, w: 1.6, side: "W" }] },
   { id: "n-circ", name: "Circulação", type: "circ", area: 12.8, rects: [[3.45, 0, 13.15, 1.28]], open: ["n-hall"], furn: [decal(4.6, 0.3, 7.6, 0.68, C.rug2)] },
   { id: "n-q1", name: "Quarto 1", type: "quarto", area: 13.5, rects: [[3.45, 1.28, 6.0, 6.5]], furn: [
-    robe(3.55, 1.38, 2.35, 0.6), ...bed(3.55, 2.6, 1.4, "W"), nightstand(3.55, 2.13), nightstand(3.55, 4.05), ...desk(4.6, 5.17, "S")] },
+    robe(3.55, 1.38, 2.35, 0.6), ...bed(3.55, 2.6, 1.4, "W"), nightstand(3.55, 2.13), nightstand(3.55, 4.05), ...desk(4.6, 5.17, "S")],
+    swap: [{ kind: "bed", x: 3.55, z: 2.6, w: 1.4, side: "W" }] },
   { id: "n-q2", name: "Quarto 2", type: "quarto", area: 10.3, rects: [[6.0, 1.28, 8.75, 5.03]], furn: [
-    robe(6.1, 1.38, 2.55, 0.6), ...bed(6.1, 2.75, 1.4, "W"), nightstand(6.1, 2.3), nightstand(6.1, 4.2)] },
+    robe(6.1, 1.38, 2.55, 0.6), ...bed(6.1, 2.75, 1.4, "W"), nightstand(6.1, 2.3), nightstand(6.1, 4.2)],
+    swap: [{ kind: "bed", x: 6.1, z: 2.75, w: 1.4, side: "W" }] },
   { id: "n-is2", name: "IS 2", type: "is", area: 4.1, rects: [[8.75, 1.28, 10.35, 3.84]], furn: [
     ...vanity(8.85, 1.4, 0.45, 0.75), ...toilet(9.6, 1.45, "E"), ...shower(9.35, 2.83, "N")] },
   { id: "n-is3", name: "IS 3", type: "is", area: 4.0, rects: [[8.75, 3.84, 10.35, 6.34]], furn: [
     ...bathtub(8.85, 3.95, true, 0.72), ...vanity(9.78, 3.95, 0.47, 0.75), ...toilet(9.6, 5.5, "E")] },
   { id: "n-s2", name: "Suite 2", type: "quarto", area: 14.6, rects: [[10.35, 1.28, 13.15, 6.5]], furn: [
-    robe(10.45, 1.38, 2.6, 0.6), ...bed(11.05, 3.05, 1.6, "E"), nightstand(12.6, 2.6), nightstand(12.6, 4.7), ...desk(10.45, 5.17, "S")] },
+    robe(10.45, 1.38, 2.6, 0.6), ...bed(11.05, 3.05, 1.6, "E"), nightstand(12.6, 2.6), nightstand(12.6, 4.7), ...desk(10.45, 5.17, "S")],
+    swap: [{ kind: "bed", x: 11.05, z: 3.05, w: 1.6, side: "E" }] },
   { id: "n-hall", name: "Hall", type: "circ", area: 8.5, rects: [[13.15, 0, 18.45, 1.6]], open: ["n-sala", "n-circ"], furn: [
     bx(14.6, 0.1, 1.4, 0.38, 0.85, C.woodL), robe(16.95, 0.1, 1.4, 0.62)] },
   { id: "n-ise", name: "IS entrada", type: "is", area: 2.4, rects: [[18.45, 0, 19.95, 1.6]], furn: [
@@ -153,7 +173,8 @@ export const NOVO: Room[] = [
   { id: "n-sala", name: "Sala", type: "sala", area: 29.0, rects: [[13.15, 1.6, 19.05, 6.5]], open: ["n-coz", "n-hall"], furn: [
     decal(13.85, 2.3, 2.4, 2.8, C.rug), bx(13.25, 2.9, 0.42, 2.0, 0.45, C.wood), bx(13.43, 3.25, 0.05, 1.3, 0.8, C.black, 0.55),
     ...sofaL(14.85, 2.1, "E"), bx(14.1, 3.4, 0.6, 1.0, 0.4, C.woodL), ...armchair(14.05, 5.4, "S"), ...armchair(15.0, 5.4, "S"),
-    ...dining(17.35, 2.5, true), ...planter(18.4, 5.8, 0.5, 0.5)] },
+    ...dining(17.35, 2.5, true), ...planter(18.4, 5.8, 0.5, 0.5)],
+    swap: [{ kind: "sofa", x: 14.85, z: 2.1, side: "E" }, { kind: "table", x: 17.35, z: 2.5, vert: true, len: 2.0, wid: 1.0, n: 3 }] },
   { id: "n-coz", name: "Cozinha", type: "cozinha", area: 12.7, rects: [[19.05, 1.6, 21.65, 6.5]], open: ["n-sala"], furn: [
     bx(20.97, 2.35, 0.6, 4.05, 0.9, C.counter), bx(20.92, 1.7, 0.65, 0.65, 1.9, C.steel), bx(21.07, 3.0, 0.4, 0.6, 0.01, C.water, 0.9),
     bx(21.02, 4.6, 0.5, 0.6, 0.01, C.black, 0.9), bx(21.22, 2.35, 0.35, 3.8, 0.7, C.white, 1.5), bx(19.45, 2.9, 0.8, 2.2, 0.9, C.counter),
@@ -278,37 +299,61 @@ function xfSeg(s: Seg, xf: XF): [number, number, number, number] {
 type Box = { x0: number; z0: number; x1: number; z1: number; y0: number; y1: number; c: string; a: number; edge: boolean };
 type FloorQ = { r: Rect; y: number; c: string; a: number; stroke: string; sw: number; layer: number };
 type Line3 = { a: [number, number, number]; b: [number, number, number]; c: string; w: number; dash: number[] };
+export type Disc = { cx: number; cz: number; y: number; r: number; c: string; a: number; edge: boolean };
+export type Glow = { x: number; y: number; z: number; r: number; c: string };
 type Label = { x: number; z: number; t1: string; t2: string; pri: number; sw?: string };
 type Pick = { key: string; rects: Rect[]; y: number };
-type Scene = { floors: FloorQ[]; slabs: Box[]; boxes: Box[]; lines: Line3[]; labels: Label[]; picks: Pick[]; bbox: Rect };
-type Style = "type" | "novo" | "atual";
-type AddOpts = { walls: WallMode; furn: boolean; labels: boolean; dark: boolean; sel: string | null; style: Style; xf: XF; prefix: string };
+type Scene = { floors: FloorQ[]; slabs: Box[]; boxes: Box[]; lines: Line3[]; discs: Disc[]; glows: Glow[]; labels: Label[]; picks: Pick[]; bbox: Rect };
+type Style = "type" | "novo" | "atual" | "redesign";
+export type RedesignBundle = {
+  wallColor: (roomId: string) => string;
+  floorBase: (room: Room) => string;
+  floorLines: (room: Room) => { a: [number, number, number]; b: [number, number, number]; c: string }[];
+  furniture: (room: Room) => { boxes: F[]; discs: Disc[] };
+  frames: (room: Room) => F[];
+  glows: Glow[];
+  bg: string | null;
+  overlay: { c: string; a: number } | null;
+};
+type AddOpts = { walls: WallMode; furn: boolean; labels: boolean; dark: boolean; sel: string | null; style: Style; xf: XF; prefix: string; redesign?: RedesignBundle; artOn?: boolean };
 
-function emptyScene(): Scene { return { floors: [], slabs: [], boxes: [], lines: [], labels: [], picks: [], bbox: [0, 0, 1, 1] }; }
+function emptyScene(): Scene { return { floors: [], slabs: [], boxes: [], lines: [], discs: [], glows: [], labels: [], picks: [], bbox: [0, 0, 1, 1] }; }
 function finish(s: Scene): Scene { const all: Rect[] = s.floors.map((f: FloorQ) => f.r); s.bbox = all.length ? bbox(all) : [0, 0, 1, 1]; return s; }
 function addRooms(s: Scene, rooms: Room[], all: Room[], o: AddOpts) {
   const H = o.walls === "full" ? 2.6 : o.walls === "low" ? 1.0 : 0;
   const at = o.style === "atual";
+  const rd = o.style === "redesign" ? o.redesign : undefined;
   const yF = at ? 0.03 : 0;
   const wallC = at ? AMB : o.style === "novo" ? (o.dark ? "#4A6462" : "#E3EEEC") : (o.dark ? "#5E5B57" : "#F5F2EC");
   const slabC = o.dark ? "#2B2927" : "#CEC6BA";
+  if (rd) { s.glows.push(...rd.glows); }
   for (const room of rooms) {
-    let base = o.style === "type" ? TYPE_COL[room.type][o.dark ? 1 : 0] : o.style === "novo" ? (o.dark ? "#2E605C" : "#A4D4CE") : AMB;
+    let base = rd ? rd.floorBase(room) : o.style === "type" ? TYPE_COL[room.type][o.dark ? 1 : 0] : o.style === "novo" ? (o.dark ? "#2E605C" : "#A4D4CE") : AMB;
     if (o.sel === room.id) base = mix(base, SEL, 0.45);
     const rects = room.rects.map(o.xf);
     for (const r of rects) {
       if (!at) s.slabs.push({ x0: r[0], z0: r[1], x1: r[2], z1: r[3], y0: -0.15, y1: 0, c: slabC, a: 1, edge: false });
       s.floors.push({ r, y: yF, c: base, a: at ? 0.32 : 1, stroke: o.sel === room.id ? SEL : (o.dark ? "rgba(0,0,0,0.45)" : "rgba(80,70,60,0.28)"), sw: o.sel === room.id ? 2.2 : 0.8, layer: at ? 2 : 0 });
     }
+    if (rd) for (const ln of rd.floorLines(room)) s.lines.push({ a: ln.a, b: ln.b, c: ln.c, w: 1, dash: [] });
     if (H > 0) for (const w of wallRects(room, all)) {
       const r = o.xf(w); const ext = room.type === "ext";
-      s.boxes.push({ x0: r[0], z0: r[1], x1: r[2], z1: r[3], y0: yF, y1: yF + (ext ? Math.min(1.0, H) : H), c: ext ? (at ? AMB : C.glass) : wallC, a: at ? 0.26 : ext ? 0.55 : 1, edge: !at });
+      const paint = rd && !ext ? rd.wallColor(room.id) : wallC;
+      s.boxes.push({ x0: r[0], z0: r[1], x1: r[2], z1: r[3], y0: yF, y1: yF + (ext ? Math.min(1.0, H) : H), c: ext ? (at ? AMB : C.glass) : paint, a: at ? 0.26 : ext ? 0.55 : 1, edge: !at });
     }
-    if (o.furn) for (const f of room.furn) {
+    const furnList = rd ? rd.furniture(room) : { boxes: room.furn, discs: [] as Disc[] };
+    if (o.furn) {
+      for (const f of furnList.boxes) {
+        const r = o.xf([f.x, f.z, f.x + f.w, f.z + f.d]);
+        const col = at ? AMB : o.dark ? mix(f.c, "#000000", 0.22) : f.c;
+        if (f.decal) s.floors.push({ r, y: yF + 0.004, c: col, a: at ? 0.25 : 0.85, stroke: "rgba(0,0,0,0)", sw: 0, layer: at ? 2.5 : 0.5 });
+        else s.boxes.push({ x0: r[0], z0: r[1], x1: r[2], z1: r[3], y0: f.y0 + yF, y1: f.y0 + f.h + yF, c: col, a: at ? 0.55 : (f.a ?? 1), edge: !at });
+      }
+      for (const d of furnList.discs) s.discs.push({ ...d, cx: d.cx, cz: d.cz, y: d.y + yF });
+    }
+    if (rd && o.artOn) for (const f of rd.frames(room)) {
       const r = o.xf([f.x, f.z, f.x + f.w, f.z + f.d]);
-      const col = at ? AMB : o.dark ? mix(f.c, "#000000", 0.22) : f.c;
-      if (f.decal) s.floors.push({ r, y: yF + 0.004, c: col, a: at ? 0.25 : 0.85, stroke: "rgba(0,0,0,0)", sw: 0, layer: at ? 2.5 : 0.5 });
-      else s.boxes.push({ x0: r[0], z0: r[1], x1: r[2], z1: r[3], y0: f.y0 + yF, y1: f.y0 + f.h + yF, c: col, a: at ? 0.55 : (f.a ?? 1), edge: !at });
+      s.boxes.push({ x0: r[0], z0: r[1], x1: r[2], z1: r[3], y0: f.y0 + yF, y1: f.y0 + f.h + yF, c: f.c, a: f.a ?? 1, edge: false });
     }
     if (at) for (const sg of edgeSegs(room, [room], false)) {
       const q = xfSeg(sg, o.xf);
@@ -324,6 +369,161 @@ function addRooms(s: Scene, rooms: Room[], all: Room[], o: AddOpts) {
   }
 }
 
+// ---------------- Redesenhar: canvas-engine glue (shared state lives in src/redesign/*)
+type Palette = { fabric: string; fabricD: string; wood: string; woodL: string; metal: string; accent: string };
+function resolvePalette(d: DesignState): Palette {
+  if (d.preset === "original") return { fabric: C.fabric, fabricD: C.fabricD, wood: C.wood, woodL: C.woodL, metal: C.dark, accent: C.rug };
+  const p = STYLE_PRESETS[d.preset];
+  return { fabric: p.fabric, fabricD: p.fabricDark, wood: p.wood, woodL: p.woodLight, metal: p.metal, accent: p.accent };
+}
+function orientPoint(x: number, z: number, W: number, L: number, side: Side, u: number, v: number): [number, number] {
+  const vert = side === "N" || side === "S"; const fw = vert ? W : L;
+  if (side === "N") return [x + u, z + v];
+  if (side === "S") return [x + W - u, z + L - v];
+  if (side === "W") return [x + v, z + W - u];
+  return [x + fw - v, z + u];
+}
+function sofaVariant(x: number, z: number, side: Side, variant: SofaVariant, fabric: string, fabricD: string): F[] {
+  if (variant === "reto") {
+    const parts: Part[] = [[0, 0, 2.6, 0.95, 0.42, 0, fabric], [0, 0, 2.6, 0.2, 0.5, 0.42, fabricD], [0, 0, 0.18, 0.95, 0.46, 0, fabricD], [2.42, 0, 0.18, 0.95, 0.46, 0, fabricD]];
+    return orient(x, z, 2.6, 0.95, side, parts).map((f) => ({ ...f, kind: "sofa" as FurnKind }));
+  }
+  const parts: Part[] = [[0, 0, 1.8, 0.92, 0.4, 0, fabric], [0, 0, 1.8, 0.22, 0.5, 0.4, fabricD], [0, 0, 0.22, 0.92, 0.44, 0, fabricD], [1.58, 0, 0.22, 0.92, 0.44, 0, fabricD]];
+  return orient(x, z, 1.8, 0.92, side, parts).map((f) => ({ ...f, kind: "sofa" as FurnKind }));
+}
+function tableVariant(slot: { x: number; z: number; vert: boolean; len: number; wid: number }, variant: TableVariant, wood: string, metal: string): { boxes: F[]; discs: Disc[] } {
+  const { x, z, vert, len, wid } = slot;
+  const tw = vert ? wid : len, td = vert ? len : wid;
+  if (variant === "redondo") {
+    const r = Math.min(tw, td) / 2, cx = x + tw / 2, cz = z + td / 2;
+    const legW = Math.max(0.12, r * 0.4);
+    const boxes: F[] = [{ ...bx(cx - legW / 2, cz - legW / 2, legW, legW, 0.68, metal), kind: "table" as FurnKind }];
+    return { boxes, discs: [{ cx, cz, y: 0.7, r, c: wood, a: 1, edge: true }] };
+  }
+  const boxes: F[] = [{ ...bx(x, z, tw, td, 0.025, wood, 0.72), kind: "table" as FurnKind }];
+  const legs: [number, number][] = [[0.03, 0.03], [tw - 0.07, 0.03], [0.03, td - 0.07], [tw - 0.07, td - 0.07]];
+  for (const lg of legs) boxes.push({ ...bx(x + lg[0], z + lg[1], 0.04, 0.04, 0.72, metal), kind: "table" as FurnKind });
+  return { boxes, discs: [] };
+}
+function bedVariant(x: number, z: number, W: number, side: Side, variant: BedVariant, wood: string, woodL: string, linen: string, duvet: string): F[] {
+  const L = 2.0;
+  let parts: Part[];
+  if (variant === "baixa") {
+    parts = [[0, 0, W, L, 0.2, 0, wood], [0.03, 0.05, W - 0.06, L - 0.08, 0.16, 0.2, linen], [0.03, 0.72, W - 0.06, L - 0.78, 0.05, 0.36, duvet]];
+  } else {
+    parts = [
+      [0, 0, W, L, 0.14, 0.12, wood], [0.03, 0.05, W - 0.06, L - 0.08, 0.2, 0.26, linen], [0, 0, W, 0.06, 0.58, 0.12, woodL],
+      [0.03, 0.72, W - 0.06, L - 0.78, 0.05, 0.48, duvet],
+      [0.02, 0.02, 0.07, 0.07, 0.12, 0, woodL], [W - 0.09, 0.02, 0.07, 0.07, 0.12, 0, woodL], [0.02, L - 0.09, 0.07, 0.07, 0.12, 0, woodL], [W - 0.09, L - 0.09, 0.07, 0.07, 0.12, 0, woodL]
+    ];
+  }
+  return orient(x, z, W, L, side, parts).map((f) => ({ ...f, kind: "bed" as FurnKind }));
+}
+const SUBST_KEYS: [string, keyof Palette][] = [[C.fabric, "fabric"], [C.fabricD, "fabricD"], [C.wood, "wood"], [C.woodL, "woodL"], [C.dark, "metal"], [C.rug, "accent"], [C.rug2, "accent"], [C.robe, "woodL"]];
+function substColor(c: string, pal: Palette): string {
+  for (const [from, key] of SUBST_KEYS) if (c === from) return pal[key];
+  if (c === C.linen) return mix(pal.woodL, "#FFFFFF", 0.72);
+  if (c === C.duvet) return mix(pal.accent, "#FFFFFF", 0.55);
+  return c;
+}
+function frameBoxes(p: { roomId: string; cx: number; cz: number; side: Side; width: number; height: number }, bgC: string, accentC: string): F[] {
+  const inset = 0.045, t = 0.03;
+  const y0 = Math.max(0.55, 1.55 - p.height / 2);
+  const border = "#2B2420";
+  if (p.side === "N" || p.side === "S") {
+    const z0 = p.side === "N" ? p.cz + inset : p.cz - inset - t;
+    return [
+      bx(p.cx - p.width / 2 - 0.03, z0, p.width + 0.06, t, p.height + 0.06, border, y0 - 0.03),
+      bx(p.cx - p.width / 2, z0 + (p.side === "N" ? 0.004 : -0.004), p.width, t * 0.4, p.height, bgC, y0),
+      bx(p.cx - p.width / 2 + p.width * 0.12, z0 + (p.side === "N" ? 0.006 : -0.006), p.width * 0.76, t * 0.3, p.height * 0.76, accentC, y0 + p.height * 0.12)
+    ];
+  }
+  const x0 = p.side === "W" ? p.cx + inset : p.cx - inset - t;
+  return [
+    bx(x0, p.cz - p.width / 2 - 0.03, t, p.width + 0.06, p.height + 0.06, border, y0 - 0.03),
+    bx(x0 + (p.side === "W" ? 0.004 : -0.004), p.cz - p.width / 2, t * 0.4, p.width, p.height, bgC, y0),
+    bx(x0 + (p.side === "W" ? 0.006 : -0.006), p.cz - p.width / 2 + p.width * 0.12, t * 0.3, p.width * 0.76, p.height * 0.76, accentC, y0 + p.height * 0.12)
+  ];
+}
+const TIME_OVERLAY: Record<DesignState["time"], { bg: string | null; overlay: { c: string; a: number } | null; lamp: boolean }> = {
+  dia: { bg: null, overlay: null, lamp: false },
+  entardecer: { bg: "#E8905A", overlay: { c: "#E8905A", a: 0.1 }, lamp: true },
+  noite: { bg: "#141A2C", overlay: { c: "#0C1020", a: 0.4 }, lamp: true }
+};
+
+export function buildRedesignBundle(rooms: Room[], design: DesignState, dark: boolean, customArt?: { bg: string; accent: string } | null): RedesignBundle {
+  const pal = resolvePalette(design);
+  const art = customArt ?? ART_SETS[design.art];
+  const legacyWall = dark ? "#5E5B57" : "#F5F2EC";
+  const wallColor = (roomId: string) => design.wallRooms[roomId] || design.wall || legacyWall;
+  const floorBase = (room: Room) => {
+    if (room.type === "ext") return TYPE_COL.ext[dark ? 1 : 0];
+    if (!design.floor) return TYPE_COL[room.type][dark ? 1 : 0];
+    return FLOOR_COLORS[design.floor];
+  };
+  const floorLines = (room: Room): { a: [number, number, number]; b: [number, number, number]; c: string }[] => {
+    if (!design.floor || room.type === "ext") return [];
+    const out: { a: [number, number, number]; b: [number, number, number]; c: string }[] = [];
+    const base = FLOOR_COLORS[design.floor];
+    if (design.floor === "ladrilho") {
+      const lineC = mix(base, "#000000", 0.22);
+      for (const r of room.rects) {
+        for (let x = Math.ceil(r[0] / 0.5) * 0.5; x < r[2]; x += 0.5) out.push({ a: [x, 0.006, r[1]], b: [x, 0.006, r[3]], c: lineC });
+        for (let z = Math.ceil(r[1] / 0.5) * 0.5; z < r[3]; z += 0.5) out.push({ a: [r[0], 0.006, z], b: [r[2], 0.006, z], c: lineC });
+      }
+    } else if (design.floor === "carvalho" || design.floor === "madeiraclara") {
+      const lineC = mix(base, "#000000", 0.16);
+      for (const r of room.rects) for (let x = Math.ceil(r[0] / 0.16) * 0.16; x < r[2]; x += 0.16) out.push({ a: [x, 0.006, r[1]], b: [x, 0.006, r[3]], c: lineC });
+    }
+    return out;
+  };
+  const furniture = (room: Room): { boxes: F[]; discs: Disc[] } => {
+    const sofaSwap = design.sofa !== "modular" && room.swap?.some((s) => s.kind === "sofa");
+    const tableSwap = design.table !== "retangular" && room.swap?.some((s) => s.kind === "table");
+    const bedSwap = design.bed !== "estofada" && room.swap?.some((s) => s.kind === "bed");
+    const boxes: F[] = []; const discs: Disc[] = [];
+    for (const f of room.furn) {
+      if (f.kind === "sofa" && sofaSwap) continue;
+      if (f.kind === "table" && tableSwap) continue;
+      if (f.kind === "bed" && bedSwap) continue;
+      boxes.push({ ...f, c: substColor(f.c, pal) });
+    }
+    if (room.swap) for (const slot of room.swap) {
+      if (slot.kind === "sofa" && sofaSwap) boxes.push(...sofaVariant(slot.x, slot.z, slot.side, design.sofa, pal.fabric, pal.fabricD));
+      if (slot.kind === "table" && tableSwap) { const r = tableVariant(slot, design.table, pal.wood, pal.metal); boxes.push(...r.boxes); discs.push(...r.discs); }
+      if (slot.kind === "bed" && bedSwap) boxes.push(...bedVariant(slot.x, slot.z, slot.w, slot.side, design.bed, pal.wood, pal.woodL, substColor(C.linen, pal), substColor(C.duvet, pal)));
+    }
+    return { boxes, discs };
+  };
+  const framesByRoom = new Map<string, F[]>();
+  if (design.artOn) {
+    const candidates: WallCandidate[] = [];
+    for (const room of rooms) {
+      if (room.type !== "sala" && room.type !== "quarto") continue;
+      for (const seg of edgeSegs(room, rooms, true)) candidates.push({ roomId: room.id, x0: seg.x0, z0: seg.z0, x1: seg.x1, z1: seg.z1, side: seg.side });
+    }
+    const placements = pickFramePlacements(candidates, 8);
+    placements.forEach((p, i) => {
+      const seed = seedFor(p.roomId, i);
+      const t = (seed % 97) / 97;
+      const accent = mix(art.accent, art.bg, 0.15 + t * 0.1);
+      const list = framesByRoom.get(p.roomId) ?? [];
+      list.push(...frameBoxes(p, art.bg, accent));
+      framesByRoom.set(p.roomId, list);
+    });
+  }
+  const frames = (room: Room) => framesByRoom.get(room.id) ?? [];
+  const glows: Glow[] = [];
+  const tcfg = TIME_OVERLAY[design.time];
+  if (tcfg.lamp) for (const room of rooms) if (room.swap) for (const slot of room.swap) {
+    if (slot.kind === "bed") glows.push({ x: slot.x + slot.w / 2, y: 0.95, z: slot.z - 0.25, r: 1.1, c: "#F4B36A" });
+    if (slot.kind === "sofa") glows.push({ x: slot.x, y: 0.9, z: slot.z, r: 1.3, c: "#F4B36A" });
+  }
+  return { wallColor, floorBase, floorLines, furniture, frames, glows, bg: tcfg.bg, overlay: tcfg.overlay };
+}
+
+export function redesignActiveStyle(design: DesignState): boolean { return isRedesignActive(design); }
+
 // ---------------- 2D plan
 type PlanRoom = { rects: Rect[]; edges: [number, number, number, number][]; furn: Rect[]; name: string; area: number; fill?: string };
 type PlanGroup = { rooms: PlanRoom[]; fill: string; fillA: number; stroke: string; dash: boolean; label: string; dim: "tl" | "br"; dy: number; names: boolean };
@@ -338,7 +538,7 @@ function planRooms(rooms: Room[], xf: XF, furn: boolean, typeFill: boolean, dark
 
 // ---------------- engine
 type Cam = { az: number; el: number; dist: number; tx: number; tz: number; ortho: boolean };
-type Th = { bg: string; grid: string; grid5: string; text: string; text2: string; labelBg: string; labelLine: string; font: string; dark: boolean; edge: string };
+type Th = { bg: string; grid: string; grid5: string; text: string; text2: string; labelBg: string; labelLine: string; font: string; dark: boolean; edge: string; timeOverlay?: { c: string; a: number } | null };
 type V3 = [number, number, number];
 const FACES: { n: V3; s: number; k: number }[] = [
   { n: [0, 1, 0], s: 1, k: 0 }, { n: [0, 0, -1], s: 0.72, k: 1 }, { n: [0, 0, 1], s: 0.88, k: 2 }, { n: [-1, 0, 0], s: 0.8, k: 3 }, { n: [1, 0, 0], s: 0.93, k: 4 }
@@ -398,7 +598,8 @@ function createEngine(): Engine {
   function draw() {
     const ctx = E.ctx, th = E.th; if (!ctx || !th) return;
     ctx.setTransform(E.dpr, 0, 0, E.dpr, 0, 0);
-    ctx.fillStyle = th.bg; ctx.fillRect(0, 0, E.w, E.h);
+    ctx.fillStyle = (!E.plan && th.timeOverlay) ? mix(th.bg, th.timeOverlay.c, Math.min(0.55, th.timeOverlay.a * 1.6)) : th.bg;
+    ctx.fillRect(0, 0, E.w, E.h);
     if (E.plan) drawPlan(ctx, th, E.plan); else if (E.scene) draw3D(ctx, th, E.scene);
   }
   function poly(ctx: CanvasRenderingContext2D, pts: V3[]) {
@@ -445,12 +646,34 @@ function createEngine(): Engine {
       if (f.sw > 0) { ctx.strokeStyle = f.stroke; ctx.lineWidth = f.sw; ctx.stroke(); }
     }
     drawBoxes(sc.boxes, true);
+    if (sc.discs.length) {
+      const N = 18;
+      const items = sc.discs.map((d: Disc) => ({ d, dist: P(d.cx, d.y, d.cz)[2] }));
+      items.sort((p: { dist: number }, q: { dist: number }) => q.dist - p.dist);
+      for (const it of items) {
+        const d = it.d;
+        const pts: V3[] = [];
+        for (let i = 0; i < N; i++) { const a = (i / N) * Math.PI * 2; pts.push(P(d.cx + Math.cos(a) * d.r, d.y, d.cz + Math.sin(a) * d.r)); }
+        if (!okPts(pts)) continue;
+        poly(ctx, pts); ctx.fillStyle = rgba(d.c, d.a, 0.95); ctx.fill();
+        if (d.edge) { ctx.strokeStyle = th.edge; ctx.lineWidth = 0.6; ctx.stroke(); }
+      }
+    }
     for (const l of sc.lines) {
       const a = P(l.a[0], l.a[1], l.a[2]), b = P(l.b[0], l.b[1], l.b[2]);
       if (persp && (a[2] < 0.05 || b[2] < 0.05)) continue;
       ctx.setLineDash(l.dash); ctx.strokeStyle = l.c; ctx.lineWidth = l.w; ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
     }
     ctx.setLineDash([]);
+    if (th.timeOverlay && th.timeOverlay.a > 0) { ctx.fillStyle = rgba(th.timeOverlay.c, th.timeOverlay.a); ctx.fillRect(0, 0, E.w, E.h); }
+    for (const g of sc.glows) {
+      const c0 = P(g.x, g.y, g.z); if (persp && c0[2] < 0.05) continue;
+      const c1 = P(g.x + g.r, g.y, g.z);
+      const screenR = Math.max(10, Math.hypot(c1[0] - c0[0], c1[1] - c0[1]));
+      const grad = ctx.createRadialGradient(c0[0], c0[1], 0, c0[0], c0[1], screenR);
+      grad.addColorStop(0, rgba(g.c, 0.5)); grad.addColorStop(1, rgba(g.c, 0));
+      ctx.fillStyle = grad; ctx.beginPath(); ctx.arc(c0[0], c0[1], screenR, 0, Math.PI * 2); ctx.fill();
+    }
     const placed: [number, number, number, number][] = [];
     const labels = [...sc.labels].sort((p: Label, q: Label) => q.pri - p.pri);
     for (const lb of labels) {
@@ -622,7 +845,7 @@ function createEngine(): Engine {
   };
 }
 
-function Viewer(props: { scene: Scene | null; plan: PlanData | null; sceneKey: string; cmd: { k: CamKind; n: number }; onPick?: (k: string | null) => void }) {
+function Viewer(props: { scene: Scene | null; plan: PlanData | null; sceneKey: string; cmd: { k: CamKind; n: number }; onPick?: (k: string | null) => void; timeOverlay?: { c: string; a: number } | null }) {
   const theme = useTheme();
   const wrapRef = useRef<HTMLDivElement>(null);
   const cvRef = useRef<HTMLCanvasElement>(null);
@@ -632,7 +855,7 @@ function Viewer(props: { scene: Scene | null; plan: PlanData | null; sceneKey: s
   const th: Th = {
     bg: theme.bg.subtle, grid: dark ? "rgba(255,255,255,0.05)" : "rgba(70,55,40,0.07)", grid5: dark ? "rgba(255,255,255,0.12)" : "rgba(70,55,40,0.16)",
     text: theme.text.primary, text2: theme.text.secondary, labelBg: theme.bg.elevated, labelLine: theme.border.default, font: theme.font.family, dark,
-    edge: dark ? "rgba(0,0,0,0.4)" : "rgba(70,60,50,0.2)"
+    edge: dark ? "rgba(0,0,0,0.4)" : "rgba(70,60,50,0.2)", timeOverlay: props.timeOverlay ?? null
   };
   useEffect(() => {
     const e = eng.current; const cv = cvRef.current, wr = wrapRef.current;
@@ -685,10 +908,22 @@ const PRESETS: { label: string; a: string; n: string }[] = [
   { label: "Apartamento inteiro", a: "all", n: "all" }
 ];
 
+function initialTab(): Tab {
+  const sp = new URLSearchParams(window.location.search);
+  if (sp.get("mode") === "pov") return "pov";
+  const t = sp.get("t");
+  return t === "atual" || t === "novo" || t === "areas" ? (t as Tab) : "overlay";
+}
+function initialDesignFor(apt: Apt): DesignState {
+  const sp = new URLSearchParams(window.location.search);
+  if (sp.get("t") !== apt) return defaultDesign(apt);
+  return decodeDesign(sp.get("d"), apt);
+}
+
 export default function App() {
   const theme = useTheme();
   const dark = theme.kind === "dark";
-  const [tab, setTab] = useState<Tab>(() => (new URLSearchParams(window.location.search).get("mode") === "pov" ? "pov" : "overlay"));
+  const [tab, setTab] = useState<Tab>(initialTab);
   const [walls, setWalls] = useState<WallMode>("low");
   const [labels, setLabels] = useState(true);
   const [furn, setFurn] = useState<"com" | "sem">("com");
@@ -701,22 +936,45 @@ export default function App() {
   const [align, setAlign] = useState<"corner" | "center">("corner");
   const [rot, setRot] = useState(false);
   const [ovista, setOvista] = useState<"3d" | "2d">("3d");
+  const [designAtual, setDesignAtual] = useState<DesignState>(() => initialDesignFor("atual"));
+  const [designNovo, setDesignNovo] = useState<DesignState>(() => initialDesignFor("novo"));
+  const [customArtAtual, setCustomArtAtual] = useState<{ canvas: HTMLCanvasElement; bg: string; accent: string } | null>(null);
+  const [customArtNovo, setCustomArtNovo] = useState<{ canvas: HTMLCanvasElement; bg: string; accent: string } | null>(null);
   const hasF = furn === "com";
   const cam = (k: CamKind) => { if (k !== "center") setView(k); setCmd({ k, n: cmd.n + 1 }); };
   const changeTab = (t: Tab) => {
     setTab(t); setSel(null);
-    const sp = new URLSearchParams(window.location.search);
-    if (t === "pov") sp.set("mode", "pov"); else sp.delete("mode");
-    history.replaceState(null, "", sp.toString() ? "?" + sp.toString() : location.pathname);
+    if (t === "pov") { const sp = new URLSearchParams(window.location.search); sp.delete("t"); sp.delete("d"); history.replaceState(null, "", "?" + sp.toString()); }
   };
+  const design = tab === "atual" ? designAtual : designNovo;
+  const setDesign = tab === "atual" ? setDesignAtual : setDesignNovo;
+  const customArt = tab === "atual" ? customArtAtual : customArtNovo;
+  const setCustomArt = tab === "atual" ? setCustomArtAtual : setCustomArtNovo;
+
+  useEffect(() => {
+    if (tab === "pov") return;
+    const sp = new URLSearchParams(window.location.search);
+    sp.delete("mode");
+    if (tab === "atual" || tab === "novo") { sp.set("t", tab); sp.set("d", encodeDesign(tab === "atual" ? designAtual : designNovo)); }
+    else { sp.delete("t"); sp.delete("d"); }
+    const qs = sp.toString();
+    history.replaceState(null, "", qs ? "?" + qs : location.pathname);
+  }, [tab, designAtual, designNovo]);
+
+  const redesign = useMemo(() => {
+    if (tab !== "atual" && tab !== "novo") return undefined;
+    if (!isRedesignActive(design)) return undefined;
+    const rooms = tab === "atual" ? ATUAL : NOVO;
+    return buildRedesignBundle(rooms, design, dark, customArt ? { bg: customArt.bg, accent: customArt.accent } : null);
+  }, [tab, design, dark, customArt]);
 
   const aptScene = useMemo(() => {
     if (tab !== "atual" && tab !== "novo") return null;
     const rooms = tab === "atual" ? ATUAL : NOVO;
     const s = emptyScene();
-    addRooms(s, rooms, rooms, { walls, furn: hasF, labels, dark, sel, style: "type", xf: ID, prefix: "" });
+    addRooms(s, rooms, rooms, { walls, furn: hasF, labels, dark, sel, style: redesign ? "redesign" : "type", xf: ID, prefix: "", redesign, artOn: design.artOn });
     return finish(s);
-  }, [tab, walls, hasF, labels, dark, sel]);
+  }, [tab, walls, hasF, labels, dark, sel, redesign, design.artOn]);
 
   const ov = useMemo(() => {
     const aRooms = pa === "all" ? ATUAL : ATUAL.filter((r: Room) => r.id === pa);
@@ -775,8 +1033,17 @@ export default function App() {
           : "211 m² de área bruta privativa (165 m² interior + 46 m² exterior), 2 suites + 2 quartos, 4 casas de banho, 3 lugares de garagem e 1 arrumo. Quartos a poente com a varanda por baixo; sala e cozinha a nascente, abertas, com o pátio por baixo da sala."}</Text>
         {sceneControls}
         {camButtons}
-        <Viewer scene={aptScene} plan={null} sceneKey={which} cmd={cmd} onPick={(k: string | null) => setSel(k)} />
+        <Viewer scene={aptScene} plan={null} sceneKey={which + (redesign ? "-rd" : "")} cmd={cmd} onPick={(k: string | null) => setSel(k)} timeOverlay={redesign?.overlay ?? null} />
         <Hint text={hint} />
+        <RedesignPanel
+          design={design}
+          onChange={setDesign}
+          rooms={rooms.map((r: Room) => ({ id: r.id, name: r.name }))}
+          onCopyLink={copyCurrentUrl}
+          onReset={() => { setDesign(defaultDesign(which)); setCustomArt(null); }}
+          onCustomArt={(cv) => setCustomArt(cv ? { canvas: cv, ...sampleCanvasColors(cv) } : null)}
+          hasCustomArt={!!customArt}
+        />
         <Text>{selRoom ? "Selecionado: " + selRoom.name + " · " + dimsOf(selRoom) + " · " + f1(selRoom.area) + " m²" : "Clique numa divisão no modelo para a destacar e ver as dimensões e a área."}</Text>
         {typeLegend}
         <Grid columns={2}>
